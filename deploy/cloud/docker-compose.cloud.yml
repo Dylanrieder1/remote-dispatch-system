@@ -1,0 +1,153 @@
+services:
+  srs:
+    image: ossrs/srs:7
+    container_name: rds-cloud-srs
+    restart: unless-stopped
+    mem_limit: "1024m"
+    environment:
+      - CANDIDATE=${PUBLIC_IP}
+    command: ./objs/srs -c conf/srs.conf
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    ports:
+      # WebRTC 媒体端口（UDP 主用 + TCP 回退）
+      - "8000:8000/udp"
+      - "8000:8000/tcp"
+      # RTMP 与 SRS API 仅绑定本机回环（防止未加密明文暴露公网；调试可用 SSH 隧道）
+      - "127.0.0.1:1935:1935"
+      - "127.0.0.1:1985:1985"
+    volumes:
+      - ./srs.cloud.conf:/usr/local/srs/conf/srs.conf:ro
+      - ../../data/recordings:/usr/local/srs/objs/nginx/html/recordings
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - rds-cloud-net
+
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: rds-cloud-backend
+    restart: unless-stopped
+    mem_limit: "1024m"
+    depends_on:
+      - srs
+    environment:
+      - PORT=3001
+      - DATA_DIR=/data
+      - RECORDINGS_DIR=/data/recordings
+      - SQLITE_PATH=/data/dispatch.sqlite
+      - SEED_MODELS_DIR=/seed-models
+      - MAX_TRANSCODE_JOBS=1
+      - SRS_API_BASE=http://srs:1985
+      - SRS_PUBLIC_HTTP_BASE=https://${DOMAIN}
+      - SRS_PUBLIC_HTTPS_BASE=https://${DOMAIN}
+      - PUBLIC_BASE_URL=https://${DOMAIN}
+      - CANDIDATE_IP=${PUBLIC_IP}
+      - HTTP_PORT=80
+      - HTTPS_PORT=443
+      - PUBLISH_TOKEN_TTL_SEC=${PUBLISH_TOKEN_TTL_SEC:-7200}
+      - ENABLE_DVR_TRANSCODE=${ENABLE_DVR_TRANSCODE:-true}
+      - SRS_HOOK_SECRET=${SRS_HOOK_SECRET}
+      # 公网安全加固开关（全部强制开启）
+      - AUTH_ENABLED=true
+      - COOKIE_SECURE=true
+      - ENABLE_PLAY_AUTH=true
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - SESSION_SECRET=${SESSION_SECRET}
+      - ADMIN_TOKEN_TTL_SEC=${ADMIN_TOKEN_TTL_SEC:-43200}
+      - RECORDING_RETENTION_DAYS=${RECORDING_RETENTION_DAYS:-30}
+      # TURN 中继（启用 --profile turn 时生效；后端签发短期动态 HMAC 凭证，不暴露密钥）
+      - TURN_URLS=${TURN_URLS:-}
+      - TURN_SECRET=${TURN_SECRET:-}
+      - ICE_SERVERS_JSON=${ICE_SERVERS_JSON:-[]}
+    volumes:
+      - ../../data:/data
+      - ../../models:/seed-models:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - rds-cloud-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.web
+    container_name: rds-cloud-caddy
+    restart: unless-stopped
+    mem_limit: "512m"
+    depends_on:
+      - backend
+      - srs
+    environment:
+      - DOMAIN=${DOMAIN}
+      - ACME_EMAIL=${ACME_EMAIL}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.active:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - rds-cloud-net
+
+  # 可选：coturn TURN 中继（对称 NAT / 企业严苛防火墙场景；使用 --profile turn 启动）
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: rds-cloud-coturn
+    restart: unless-stopped
+    profiles: ["turn"]
+    network_mode: host
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--fingerprint"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SECRET}"
+      - "--realm=${DOMAIN}"
+      - "--external-ip=${PUBLIC_IP}"
+      - "--listening-port=3478"
+      - "--min-port=49152"
+      - "--max-port=49252"
+      - "--no-cli"
+      - "--no-multicast-peers"
+      - "--denied-peer-ip=10.0.0.0-10.255.255.255"
+      - "--denied-peer-ip=172.16.0.0-172.31.255.255"
+      - "--denied-peer-ip=192.168.0.0-192.168.255.255"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  rds-cloud-net:
+    driver: bridge

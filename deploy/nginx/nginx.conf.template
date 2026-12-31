@@ -1,0 +1,77 @@
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 8088;
+    listen 8443 ssl;
+    server_name _;
+
+    ssl_certificate     /etc/nginx/certs/server.crt;
+    ssl_certificate_key /etc/nginx/certs/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    client_max_body_size 500m;
+
+    # 阻止外网直接调用 SRS HTTP Hook 鉴权接口（仅允许 Docker 内网 srs -> backend）
+    location = /api/srs/hooks {
+        return 403;
+    }
+
+    # 后端 REST API 与文件回放（支持 Range 拖拽进度条）
+    location /api/ {
+        proxy_pass http://backend:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_request_buffering off;
+    }
+
+    # WebSocket 信令、状态、文字指令与标注同步（不传输音视频媒体）
+    location /ws {
+        proxy_pass http://backend:3001/ws;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # SRS 7 WebRTC 信令 API（WHIP / WHEP），同源反代避免 HTTPS 混合内容和 CORS 问题
+    location /rtc/v1/ {
+        proxy_pass http://srs:1985/rtc/v1/;
+        proxy_redirect http://srs:1985/rtc/v1/ /rtc/v1/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 60s;
+    }
+
+    # 手机现场端 H5 (/m/)
+    location = /m {
+        return 301 /m/;
+    }
+
+    location /m/ {
+        alias /usr/share/nginx/html/mobile/;
+        try_files $uri $uri/ /m/index.html;
+    }
+
+    # 平台端 Web 调度台 (/)
+    location / {
+        root /usr/share/nginx/html/platform;
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -1,0 +1,31 @@
+# 可选：24/7 云端无头 AI 检测 Worker（即使关闭电脑浏览器也可持续检测）
+# 警告：当前云主机为 2 vCPU / 4 GiB，默认不启用此服务；如需开启请执行：
+#   docker compose -f deploy/cloud/docker-compose.cloud.yml -f deploy/cloud/docker-compose.ai.yml --env-file deploy/cloud/.env.cloud --profile turn up -d --build ai-worker
+
+services:
+  ai-worker:
+    build:
+      context: ../../ai-worker
+      dockerfile: Dockerfile
+    container_name: rds-cloud-ai-worker
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - srs
+    cpus: "1.0"
+    mem_limit: "768m"
+    environment:
+      - BACKEND_BASE=http://backend:3001
+      - SRS_HOOK_SECRET=${SRS_HOOK_SECRET}
+      - MODELS_DIR=/data/models
+      - POLL_INTERVAL_SEC=4
+      - DEFAULT_SAMPLE_MS=2500
+    volumes:
+      - ../../data/models:/data/models:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - rds-cloud-net

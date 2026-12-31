@@ -1,0 +1,55 @@
+# SRS 8 Windows 原生单机模式配置（由 远程调度系统.exe 启动时自动渲染）
+
+listen              __SRS_RTMP_PORT__;
+max_connections     800;
+daemon              off;
+srs_log_tank        console;
+
+http_api {
+    enabled         on;
+    listen          __SRS_API_PORT__;
+    crossdomain     on;
+}
+
+http_server {
+    enabled         on;
+    listen          __SRS_HTTP_PORT__;
+    dir             ./objs/nginx/html;
+    crossdomain     on;
+}
+
+rtc_server {
+    enabled         on;
+    listen          __SRS_RTC_PORT__;
+    tcp {
+        enabled     on;
+        listen      __SRS_RTC_PORT__;
+    }
+    candidate       __CANDIDATE_IP__;
+}
+
+vhost __defaultVhost__ {
+    rtc {
+        enabled         on;
+        rtmp_to_rtc     on;
+        rtc_to_rtmp     on;
+        keep_bframe     off;
+        pli_for_rtmp    2.0;
+    }
+
+    dvr {
+        enabled             off;
+        dvr_apply           all;
+        dvr_plan            session;
+        dvr_path            __RECORDINGS_DIR__/[app]/[stream].[timestamp].flv;
+        dvr_wait_keyframe   on;
+    }
+
+    http_hooks {
+        enabled         on;
+        on_publish      http://127.0.0.1:__HTTP_PORT__/api/srs/hooks__HOOK_QUERY__;
+        on_unpublish    http://127.0.0.1:__HTTP_PORT__/api/srs/hooks__HOOK_QUERY__;
+        on_play         http://127.0.0.1:__HTTP_PORT__/api/srs/hooks__HOOK_QUERY__;
+        on_dvr          http://127.0.0.1:__HTTP_PORT__/api/srs/hooks__HOOK_QUERY__;
+    }
+}

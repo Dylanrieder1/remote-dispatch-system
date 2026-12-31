@@ -1,0 +1,18 @@
+FROM node:24-alpine AS platform-builder
+WORKDIR /app/platform
+COPY platform/package*.json ./
+RUN npm config set registry https://registry.npmmirror.com && (npm ci || npm install)
+COPY platform/ ./
+RUN npm run build
+
+FROM node:24-alpine AS mobile-builder
+WORKDIR /app/mobile
+COPY mobile/package*.json ./
+RUN npm config set registry https://registry.npmmirror.com && (npm ci || npm install)
+COPY mobile/ ./
+RUN npm run build
+
+FROM caddy:2-alpine
+COPY --from=platform-builder /app/platform/dist /srv/platform
+COPY --from=mobile-builder /app/mobile/dist /srv/mobile
+COPY deploy/cloud/Caddyfile /etc/caddy/Caddyfile

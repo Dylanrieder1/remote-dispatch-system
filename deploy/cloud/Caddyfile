@@ -1,0 +1,64 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode gzip zstd
+
+	request_body {
+		max_size 500MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
+		-Server
+	}
+
+	# 严禁外网直接调用 SRS 回调与内部控制接口
+	@blocked path /api/srs/hooks /api/internal/*
+	respond @blocked 403
+
+	# SRS 7 WebRTC WHIP / WHEP 信令 API（由后端 Token Hook 严格鉴权）
+	handle /rtc/v1/* {
+		reverse_proxy srs:1985 {
+			flush_interval -1
+			header_down Location ^https?://[^/]+/rtc/v1/(.*)$ /rtc/v1/$1
+		}
+	}
+
+	# WebSocket 信令、状态、文字指令与双向标注同步（不传媒体）
+	handle /ws* {
+		reverse_proxy backend:3001
+	}
+
+	# 后端 REST API 与受鉴权保护的文件回放（支持 Range 进度条）
+	handle /api/* {
+		reverse_proxy backend:3001
+	}
+
+	# 手机现场端 H5 (/m/)
+	redir /m /m/ 308
+	handle_path /m/* {
+		root * /srv/mobile
+		try_files {path} /index.html
+		file_server
+	}
+
+	# ONNX Runtime WASM 运行时长期缓存（仅首次加载）
+	handle_path /ort/* {
+		root * /srv/platform/ort
+		header Cache-Control "public, max-age=604800, immutable"
+		file_server
+	}
+
+	# 平台指挥台 (/)
+	handle {
+		root * /srv/platform
+		try_files {path} /index.html
+		file_server
+	}
+}

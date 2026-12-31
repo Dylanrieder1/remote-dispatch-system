@@ -1,0 +1,57 @@
+# SRS 7 云主机安全加固配置（由 deploy/cloud/deploy.sh 渲染生成 srs.cloud.conf）
+
+listen              1935;
+max_connections     800;
+daemon              off;
+srs_log_tank        console;
+
+http_api {
+    enabled         on;
+    listen          1985;
+    crossdomain     off;
+}
+
+http_server {
+    enabled         on;
+    listen          8080;
+    dir             ./objs/nginx/html;
+    crossdomain     off;
+}
+
+rtc_server {
+    enabled         on;
+    listen          8000;
+    tcp {
+        enabled     on;
+        listen      8000;
+    }
+    candidate       $CANDIDATE;
+}
+
+vhost __defaultVhost__ {
+    rtc {
+        enabled         on;
+        rtmp_to_rtc     on;
+        rtc_to_rtmp     on;
+        keep_bframe     off;
+        pli_for_rtmp    2.0;
+    }
+
+    # 默认关闭自动录制，改为由指挥台手动选择「开始录制」按需录制（避免无用视频占满云盘）
+    dvr {
+        enabled             off;
+        dvr_apply           all;
+        dvr_plan            session;
+        dvr_path            ./objs/nginx/html/recordings/[app]/[stream].[timestamp].flv;
+        dvr_wait_keyframe   on;
+    }
+
+    # 严格鉴权：推流 on_publish + 拉流 on_play 均携带内部 secret 回调后端校验 Token
+    http_hooks {
+        enabled         on;
+        on_publish      http://backend:3001/api/srs/hooks?secret=__SRS_HOOK_SECRET__;
+        on_unpublish    http://backend:3001/api/srs/hooks?secret=__SRS_HOOK_SECRET__;
+        on_play         http://backend:3001/api/srs/hooks?secret=__SRS_HOOK_SECRET__;
+        on_dvr          http://backend:3001/api/srs/hooks?secret=__SRS_HOOK_SECRET__;
+    }
+}

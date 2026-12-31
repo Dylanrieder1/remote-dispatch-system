@@ -1,0 +1,76 @@
+services:
+  srs:
+    image: ossrs/srs:7
+    container_name: rds-srs
+    restart: unless-stopped
+    environment:
+      - CANDIDATE=${CANDIDATE_IP:-127.0.0.1}
+    command: ./objs/srs -c conf/srs.conf
+    ports:
+      - "${SRS_RTMP_PORT:-1935}:1935"
+      - "${SRS_API_PORT:-1985}:1985"
+      - "${SRS_HTTP_PORT:-8080}:8080"
+      - "${SRS_RTC_PORT:-8000}:8000/udp"
+      - "${SRS_RTC_PORT:-8000}:8000/tcp"
+    volumes:
+      - ./srs/srs.conf:/usr/local/srs/conf/srs.conf:ro
+      - ./data/recordings:/usr/local/srs/objs/nginx/html/recordings
+    networks:
+      - rds-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rds-backend
+    restart: unless-stopped
+    depends_on:
+      - srs
+    environment:
+      - PORT=3001
+      - DATA_DIR=/data
+      - RECORDINGS_DIR=/data/recordings
+      - SQLITE_PATH=/data/dispatch.sqlite
+      - SRS_API_BASE=http://srs:1985
+      - SRS_PUBLIC_HTTP_BASE=http://${CANDIDATE_IP:-127.0.0.1}:${HTTP_PORT:-8088}
+      - SRS_PUBLIC_HTTPS_BASE=https://${CANDIDATE_IP:-127.0.0.1}:${HTTPS_PORT:-8443}
+      - CANDIDATE_IP=${CANDIDATE_IP:-127.0.0.1}
+      - HTTP_PORT=${HTTP_PORT:-8088}
+      - HTTPS_PORT=${HTTPS_PORT:-8443}
+      - PUBLISH_TOKEN_TTL_SEC=${PUBLISH_TOKEN_TTL_SEC:-7200}
+      - ICE_SERVERS_JSON=${ICE_SERVERS_JSON:-[]}
+      - ENABLE_DVR_TRANSCODE=${ENABLE_DVR_TRANSCODE:-true}
+      - SRS_HOOK_SECRET=${SRS_HOOK_SECRET:-}
+    volumes:
+      - ./data:/data
+    networks:
+      - rds-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/nginx/Dockerfile
+    container_name: rds-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - srs
+    environment:
+      - CANDIDATE_IP=${CANDIDATE_IP:-127.0.0.1}
+    ports:
+      - "${HTTP_PORT:-8088}:8088"
+      - "${HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ./data/certs:/etc/nginx/certs
+    networks:
+      - rds-net
+
+networks:
+  rds-net:
+    driver: bridge
